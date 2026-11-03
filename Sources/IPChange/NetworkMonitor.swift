@@ -26,12 +26,6 @@ enum IPConfigMethod {
     case unknown
 }
 
-/// Overall connection state used to drive the status bar icon.
-enum ConnectionState {
-    case disconnected
-    case connected(IPConfigMethod)
-}
-
 /// Watches the system's network configuration using SCDynamicStore and
 /// reports the active interfaces plus the current connection state.
 /// The `onChange` callback fires whenever the network configuration changes
@@ -122,15 +116,6 @@ final class NetworkMonitor {
         return result
     }
 
-    /// Returns the overall connection state, based on the system's primary
-    /// (default route) network interface.
-    func currentConnectionState() -> ConnectionState {
-        guard let primaryInterfaceID = primaryInterfaceBSDName() else {
-            return .disconnected
-        }
-        return .connected(configMethod(forBSDName: primaryInterfaceID))
-    }
-
     /// Returns the BSD name of the system's current primary (default route)
     /// interface, or nil if there isn't one.
     func primaryInterfaceBSDName() -> String? {
@@ -162,19 +147,6 @@ final class NetworkMonitor {
         }
         let key = "State:/Network/Service/\(serviceID)/IPv4" as CFString
         return SCDynamicStoreCopyValue(store, key) as? [String: Any]
-    }
-
-    private func configMethod(forBSDName bsdName: String) -> IPConfigMethod {
-        guard let services = allNetworkServices() else { return .unknown }
-
-        for service in services {
-            guard let interface = SCNetworkServiceGetInterface(service),
-                  SCNetworkInterfaceGetBSDName(interface) as String? == bsdName else {
-                continue
-            }
-            return configMethod(for: service)
-        }
-        return .unknown
     }
 
     private func configMethod(for service: SCNetworkService) -> IPConfigMethod {

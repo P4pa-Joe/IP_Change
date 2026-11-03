@@ -11,6 +11,29 @@ struct ScanHost: Equatable {
     var openPorts: Set<Int> = []
 }
 
+extension ScanHost {
+
+    /// Ports the scan probes, in the order they should be listed, mapped to
+    /// the protocol name shown to the user.
+    static let protocolNames: [(port: Int, name: String)] = [
+        (80, "HTTP"),
+        (443, "HTTPS"),
+        (22, "SSH"),
+        (23, "Telnet")
+    ]
+
+    /// Names of the protocols whose port answered, in display order.
+    var openProtocolNames: [String] {
+        Self.protocolNames.filter { openPorts.contains($0.port) }.map(\.name)
+    }
+
+    /// The MAC address's registered vendor. Derived on demand rather than
+    /// stored, since it's a pure function of a field the scan already fills.
+    var vendor: String? {
+        macAddress.flatMap(MACVendorDatabase.vendor(forMACAddress:))
+    }
+}
+
 /// Performs a ping sweep across an interface's subnet, reads MAC addresses
 /// from the ARP table for hosts that respond, and resolves hostnames for
 /// them. Reports progress and discoveries incrementally so a window can
@@ -24,9 +47,25 @@ final class NetworkScanner {
     /// probe was attempted for.
     static let wellKnownPorts: [UInt16] = [80, 443, 22, 23]
 
-    private var isCancelled = false
+    /// Read from the sweep, hostname, and port queues while the main thread
+    /// writes it, so it needs its own lock rather than bare access.
+    private var cancelled = false
+    private let cancelLock = NSLock()
     private let hostnameQueue = DispatchQueue(label: "IPChange.NetworkScanner.hostname", attributes: .concurrent)
     private let portsQueue = DispatchQueue(label: "IPChange.NetworkScanner.ports", attributes: .concurrent)
+
+    private var isCancelled: Bool {
+        get {
+            cancelLock.lock()
+            defer { cancelLock.unlock() }
+            return cancelled
+        }
+        set {
+            cancelLock.lock()
+            cancelled = newValue
+            cancelLock.unlock()
+        }
+    }
 
     func cancel() {
         isCancelled = true
@@ -47,6 +86,7 @@ final class NetworkScanner {
     func scan(
         interfaceIPAddress: String,
         subnetMask: String,
+        bsdName: String,
         onProgress: @escaping (_ tested: Int, _ total: Int, _ found: Int) -> Void,
         onHostFound: @escaping (ScanHost) -> Void,
         onHostnameResolved: @escaping (_ ipAddress: String, _ hostname: String) -> Void,
@@ -84,7 +124,7 @@ final class NetworkScanner {
                 }
                 guard let self, !self.isCancelled else { return }
 
-                let reachable = Self.ping(host)
+                let reachable = Self.ping(host, on: bsdName)
 
                 counterLock.lock()
                 tested += 1
@@ -97,7 +137,7 @@ final class NetworkScanner {
 
                 guard reachable, !self.isCancelled else { return }
 
-                let mac = Self.arpLookup(host)
+                let mac = Self.arpLookup(host, on: bsdName)
                 let scanHost = ScanHost(ipAddress: host, macAddress: mac, hostname: nil)
                 DispatchQueue.main.async { onHostFound(scanHost) }
 
@@ -108,7 +148,11 @@ final class NetworkScanner {
 
                 self.portsQueue.async {
                     guard !self.isCancelled else { return }
-                    let openPorts = Set(Self.wellKnownPorts.filter { Self.isPortOpen(host, port: $0) }.map { Int($0) })
+                    let openPorts = Set(
+                        Self.wellKnownPorts
+                            .filter { Self.isPortOpen(host, port: $0, on: bsdName) }
+                            .map { Int($0) }
+                    )
                     guard !self.isCancelled, !openPorts.isEmpty else { return }
                     DispatchQueue.main.async { onPortsResolved(host, openPorts) }
                 }
@@ -122,10 +166,14 @@ final class NetworkScanner {
 
     // MARK: - Private helpers
 
-    private static func ping(_ host: String) -> Bool {
+    /// Bound to the interface being scanned with `-b`: two interfaces can
+    /// sit on the same subnet, and an unbound ping would go out whichever
+    /// one the routing table prefers — reporting that interface's
+    /// neighbours as if they were on this one.
+    private static func ping(_ host: String, on bsdName: String) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/sbin/ping")
-        process.arguments = ["-c", "1", "-t", "1", host]
+        process.arguments = ["-n", "-b", bsdName, "-c", "1", "-t", "1", host]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
@@ -137,7 +185,9 @@ final class NetworkScanner {
         }
     }
 
-    private static func arpLookup(_ host: String) -> String? {
+    /// The ARP table lists an address once per interface that resolved it,
+    /// so the entry is matched to the interface being scanned.
+    private static func arpLookup(_ host: String, on bsdName: String) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/arp")
         process.arguments = ["-n", host]
@@ -155,20 +205,18 @@ final class NetworkScanner {
         process.waitUntilExit()
 
         guard let output = String(data: data, encoding: .utf8) else { return nil }
-        return extractMACAddress(from: output)
-    }
-
-    private static func extractMACAddress(from text: String) -> String? {
-        guard let range = text.range(of: #"([0-9A-Fa-f]{1,2}:){5}[0-9A-Fa-f]{1,2}"#, options: .regularExpression) else {
-            return nil
-        }
-        return String(text[range])
+        return IPConflictDetector.macAddress(inARPOutput: output, on: bsdName)
     }
 
     /// Checks whether a TCP port accepts connections, via a non-blocking
     /// `connect()` bounded by `poll()` rather than waiting out the OS's
     /// full connect timeout (tens of seconds) on filtered ports.
-    private static func isPortOpen(_ host: String, port: UInt16, timeoutSeconds: Double = 0.3) -> Bool {
+    private static func isPortOpen(
+        _ host: String,
+        port: UInt16,
+        on bsdName: String,
+        timeoutSeconds: Double = 0.3
+    ) -> Bool {
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
@@ -178,6 +226,21 @@ final class NetworkScanner {
         let sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
         guard sock >= 0 else { return false }
         defer { Darwin.close(sock) }
+
+        // Same reason the ping is bound: without this the connection would
+        // follow the routing table, which may pick another interface sharing
+        // the subnet.
+        var interfaceIndex = if_nametoindex(bsdName)
+        guard interfaceIndex != 0,
+              setsockopt(
+                  sock,
+                  IPPROTO_IP,
+                  IP_BOUND_IF,
+                  &interfaceIndex,
+                  socklen_t(MemoryLayout<UInt32>.size)
+              ) == 0 else {
+            return false
+        }
 
         let flags = fcntl(sock, F_GETFL, 0)
         _ = fcntl(sock, F_SETFL, flags | O_NONBLOCK)

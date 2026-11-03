@@ -12,15 +12,27 @@ final class ScanSession {
     /// `statusText` change.
     var onUpdate: (() -> Void)?
 
-    private let interface: NetworkInterfaceInfo
+    private var interface: NetworkInterfaceInfo
     private let scanner = NetworkScanner()
+    private var wasCancelled = false
 
     init(interface: NetworkInterfaceInfo) {
         self.interface = interface
     }
 
+    /// Points the session at the interface's latest state, so a rescan uses
+    /// the address it has now rather than the one it had when this session
+    /// was created.
+    func updateInterface(_ interface: NetworkInterfaceInfo) {
+        self.interface = interface
+    }
+
     func cancel() {
+        guard isScanning else { return }
+        wasCancelled = true
         scanner.cancel()
+        statusText = "Stopping scan…"
+        onUpdate?()
     }
 
     func start() {
@@ -33,12 +45,14 @@ final class ScanSession {
 
         hosts = []
         isScanning = true
+        wasCancelled = false
         statusText = "Starting scan…"
         onUpdate?()
 
         scanner.scan(
             interfaceIPAddress: ip,
             subnetMask: mask,
+            bsdName: interface.hardwareID,
             onProgress: { [weak self] tested, total, found in
                 guard let self else { return }
                 self.statusText = "Scanning… \(tested)/\(total) tested, \(found) found"
@@ -63,7 +77,8 @@ final class ScanSession {
             completion: { [weak self] in
                 guard let self else { return }
                 self.isScanning = false
-                self.statusText = "Found \(self.hosts.count) host\(self.hosts.count == 1 ? "" : "s")."
+                let summary = "Found \(self.hosts.count) host\(self.hosts.count == 1 ? "" : "s")."
+                self.statusText = self.wasCancelled ? "Scan stopped. " + summary : summary
                 self.onUpdate?()
             }
         )

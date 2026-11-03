@@ -8,10 +8,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var profilesWindowController: ProfilesWindowController?
     private var preferencesWindowController: PreferencesWindowController?
     private var aboutWindowController: AboutWindowController?
-    private var scanMenuControllers: [String: ScanMenuController] = [:]
+    private var scanWindowControllers: [String: ScanWindowController] = [:]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installMainMenu()
+
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        // Deliberately fixed: the icon identifies the app, it doesn't report
+        // connection state — interface details live in the menu itself.
+        statusItem.button?.image = NSImage(systemSymbolName: "network", accessibilityDescription: "IP Change")
+        statusItem.button?.toolTip = "IP Change"
 
         let menu = NSMenu()
         menu.delegate = self
@@ -29,35 +35,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         networkMonitor.stop()
-        scanMenuControllers.values.forEach { $0.cancel() }
+        scanWindowControllers.values.forEach { $0.cancel() }
+        PingWindowController.stopAll()
+    }
+
+    /// Installs a main menu purely to carry key equivalents.
+    ///
+    /// An accessory app never shows a menu bar, but AppKit still routes
+    /// ⌘-shortcuts through `NSApp.mainMenu`, so without one a window has no
+    /// way to receive a plain ⌘W. The actions are left targetless on
+    /// purpose: they travel the responder chain to whichever window is key.
+    private func installMainMenu() {
+        let windowMenu = NSMenu(title: "Window")
+
+        let closeItem = NSMenuItem(
+            title: "Close",
+            action: #selector(NSWindow.performClose(_:)),
+            keyEquivalent: "w"
+        )
+        closeItem.keyEquivalentModifierMask = [.command]
+        windowMenu.addItem(closeItem)
+
+        let windowMenuItem = NSMenuItem()
+        windowMenuItem.submenu = windowMenu
+
+        let mainMenu = NSMenu()
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
     }
 
     // MARK: - Refresh
 
     private func refresh() {
-        updateStatusIcon()
         rebuildMenu()
     }
 
-    private func updateStatusIcon() {
-        guard let button = statusItem.button else { return }
-
-        let state = networkMonitor.currentConnectionState()
-        switch state {
-        case .disconnected:
-            button.image = NSImage(systemSymbolName: "network.slash", accessibilityDescription: "Disconnected")
-
-        case .connected(let method):
-            switch method {
-            case .dhcp, .unknown:
-                button.image = NSImage(systemSymbolName: "network", accessibilityDescription: "Connected (DHCP)")
-            case .manual:
-                button.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "Connected (Static IP)")
-            }
-        }
-        button.title = ""
-        button.toolTip = "IP Change"
-    }
 
     private func rebuildMenu() {
         guard let menu = statusItem.menu else { return }
@@ -98,6 +112,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func detailsSubmenu(for interface: NetworkInterfaceInfo) -> NSMenu {
         let submenu = NSMenu()
 
+        // Actions first: they're what the submenu is opened for. The current
+        // settings read underneath, below a separator.
+        let changeProfileItem = NSMenuItem(title: "Change Profile", action: nil, keyEquivalent: "")
+        changeProfileItem.submenu = changeProfileSubmenu(for: interface)
+        submenu.addItem(changeProfileItem)
+
+        let scanItem = NSMenuItem(title: "Scan Network…", action: #selector(openScanWindow(_:)), keyEquivalent: "")
+        scanItem.target = self
+        scanItem.representedObject = interface
+        submenu.addItem(scanItem)
+
+        submenu.addItem(.separator())
+
         let rows = [
             ("IP Address", interface.ipAddress),
             ("Subnet Mask", interface.subnetMask),
@@ -107,28 +134,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             submenu.addItem(.infoItem(title: "\(label): \(value ?? "Not Available")"))
         }
 
-        submenu.addItem(.separator())
-
-        let changeProfileItem = NSMenuItem(title: "Change Profile", action: nil, keyEquivalent: "")
-        changeProfileItem.submenu = changeProfileSubmenu(for: interface)
-        submenu.addItem(changeProfileItem)
-
-        let scanItem = NSMenuItem(title: "Scan Network", action: nil, keyEquivalent: "")
-        scanItem.submenu = scanMenuController(for: interface).makeMenu()
-        submenu.addItem(scanItem)
-
         return submenu
     }
 
-    /// Returns the persistent scan controller for an interface, creating it
-    /// on first use so scan progress and results survive the main menu
-    /// being rebuilt every time it opens.
-    private func scanMenuController(for interface: NetworkInterfaceInfo) -> ScanMenuController {
-        if let existing = scanMenuControllers[interface.hardwareID] {
+    /// Returns the persistent scan window for an interface, creating it on
+    /// first use so a scan's progress and results survive the menu being
+    /// rebuilt — and the window being closed and reopened.
+    private func scanWindowController(for interface: NetworkInterfaceInfo) -> ScanWindowController {
+        if let existing = scanWindowControllers[interface.hardwareID] {
+            existing.updateInterface(interface)
             return existing
         }
-        let controller = ScanMenuController(interface: interface)
-        scanMenuControllers[interface.hardwareID] = controller
+        let controller = ScanWindowController(interface: interface)
+        scanWindowControllers[interface.hardwareID] = controller
         return controller
     }
 
@@ -175,6 +193,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let selection = sender.representedObject as? ProfileMenuSelection else { return }
         let isPrimary = networkMonitor.primaryInterfaceBSDName() == selection.interface.hardwareID
         ProfileApplier.shared.apply(selection.profile, to: selection.interface, isPrimaryInterface: isPrimary)
+    }
+
+    @objc private func openScanWindow(_ sender: NSMenuItem) {
+        guard let interface = sender.representedObject as? NetworkInterfaceInfo else { return }
+        scanWindowController(for: interface).show()
     }
 
     @objc private func openPreferences() {

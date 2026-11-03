@@ -61,3 +61,14 @@ final class IPv4SubnetTests: XCTestCase {
         XCTAssertEqual(subnet?.hostAddresses(limit: 1024), [])
     }
 }
+
+extension IPv4SubnetTests {
+
+    func testContainsIsBoundedByNetworkAndBroadcast() throws {
+        let subnet = try XCTUnwrap(IPv4Subnet(ipAddress: "192.168.1.10", subnetMask: "255.255.255.0"))
+        XCTAssertTrue(subnet.contains(try XCTUnwrap(IPv4Subnet.toUInt32("192.168.1.0"))))
+        XCTAssertTrue(subnet.contains(try XCTUnwrap(IPv4Subnet.toUInt32("192.168.1.255"))))
+        XCTAssertFalse(subnet.contains(try XCTUnwrap(IPv4Subnet.toUInt32("192.168.2.0"))))
+        XCTAssertFalse(subnet.contains(try XCTUnwrap(IPv4Subnet.toUInt32("192.168.0.255"))))
+    }
+}

@@ -228,6 +228,10 @@ final class ProfilesWindowController: NSWindowController {
         )
         ProfileStore.shared.addOrUpdate(profile)
         reloadProfiles(selecting: id)
+        // Saving is the last thing to do here, so get out of the way. The
+        // window stays open on a validation failure above, with the bad
+        // field still in front of the user.
+        window?.performClose(nil)
     }
 
     /// Catches malformed addresses before they reach `networksetup`, where

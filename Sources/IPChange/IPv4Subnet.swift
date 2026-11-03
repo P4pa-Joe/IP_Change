@@ -30,6 +30,12 @@ struct IPv4Subnet {
         return result
     }
 
+    /// Whether an address falls inside this subnet, network and broadcast
+    /// addresses included.
+    func contains(_ address: UInt32) -> Bool {
+        address >= networkAddress && address <= broadcastAddress
+    }
+
     static func toUInt32(_ address: String) -> UInt32? {
         let parts = address.split(separator: ".").compactMap { UInt32($0) }
         guard parts.count == 4, parts.allSatisfy({ $0 <= 255 }) else { return nil }

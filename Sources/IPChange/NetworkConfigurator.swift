@@ -54,13 +54,13 @@ enum NetworkConfigurator {
     /// Reads the router (gateway) currently reported for a service, e.g.
     /// after a DHCP lease has been renegotiated. Read-only.
     static func currentRouter(forService serviceName: String) -> String? {
-        guard let output = try? run(["-getinfo", serviceName]) else { return nil }
-        for line in output.split(separator: "\n") {
-            guard line.hasPrefix("Router:") else { continue }
-            let value = line.replacingOccurrences(of: "Router:", with: "").trimmingCharacters(in: .whitespaces)
-            return value.isEmpty ? nil : value
-        }
-        return nil
+        infoValue(forService: serviceName, key: "Router")
+    }
+
+    /// Reads the IPv4 address currently reported for a service. Under DHCP
+    /// this is nil until the lease is actually granted. Read-only.
+    static func currentIPAddress(forService serviceName: String) -> String? {
+        infoValue(forService: serviceName, key: "IP address")
     }
 
     /// Checks basic IPv4 reachability of a host: a successful ping, or
@@ -76,6 +76,30 @@ enum NetworkConfigurator {
     }
 
     // MARK: - Private helpers
+
+    /// Placeholders `networksetup -getinfo` prints for a field the service
+    /// doesn't have — a static profile with no gateway reports
+    /// "Router: (null)". Treating one as a real address would send the
+    /// reachability check chasing a host that was never configured.
+    private static let absentInfoValues = ["none", "(null)"]
+
+    /// Pulls one `Key: value` line out of `networksetup -getinfo`. Matching
+    /// on the full `Key:` prefix keeps "Router" from also picking up the
+    /// "IPv6 Router" line.
+    private static func infoValue(forService serviceName: String, key: String) -> String? {
+        guard let output = try? run(["-getinfo", serviceName]) else { return nil }
+
+        let prefix = key + ":"
+        for line in output.split(separator: "\n") where line.hasPrefix(prefix) {
+            let value = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            guard !value.isEmpty,
+                  !absentInfoValues.contains(where: { value.caseInsensitiveCompare($0) == .orderedSame }) else {
+                return nil
+            }
+            return value
+        }
+        return nil
+    }
 
     private static func ping(host: String, timeoutSeconds: Int, attempts: Int) -> Bool {
         let process = Process()
