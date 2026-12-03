@@ -127,6 +127,35 @@ final class DeviceTypeClassifierTests: XCTestCase {
         XCTAssertNil(DeviceTypeClassifier.deviceType(for: host(mac: "ea:1d:93:5e:e5:94")))
     }
 
+    /// "Computer" plus an Apple network interface is a Mac.
+    func testAppleVendorNarrowsComputerToMac() {
+        XCTAssertEqual(
+            DeviceTypeClassifier.deviceType(for: host(bonjour: ["_smb._tcp."], mac: "3c:07:54:aa:bb:cc")),
+            "Mac"
+        )
+        XCTAssertEqual(
+            DeviceTypeClassifier.deviceType(for: host(bonjour: ["_workstation._tcp."], mac: "3c:07:54:aa:bb:cc")),
+            "Mac"
+        )
+    }
+
+    func testOtherVendorsStayComputer() {
+        XCTAssertEqual(
+            DeviceTypeClassifier.deviceType(for: host(bonjour: ["_smb._tcp."], mac: "00:11:22:33:44:55")),
+            "Computer"
+        )
+        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(bonjour: ["_smb._tcp."])), "Computer")
+    }
+
+    /// Only the generic label is narrowed; a printer stays a printer even
+    /// with an Apple interface in it.
+    func testOnlyComputerIsNarrowed() {
+        XCTAssertEqual(
+            DeviceTypeClassifier.deviceType(for: host(bonjour: ["_printer._tcp."], mac: "3c:07:54:aa:bb:cc")),
+            "Printer"
+        )
+    }
+
     func testNoSignalsMeansNoType() {
         XCTAssertNil(DeviceTypeClassifier.deviceType(for: host()))
         XCTAssertNil(DeviceTypeClassifier.deviceType(for: host(ports: [80, 443])))

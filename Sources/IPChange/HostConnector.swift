@@ -52,9 +52,18 @@ enum HostConnector {
     }
 
     static func copyIP(_ host: ScanHost) {
+        copy(host.ipAddress)
+    }
+
+    static func copyMACAddress(_ host: ScanHost) {
+        guard let macAddress = host.macAddress else { return }
+        copy(macAddress)
+    }
+
+    private static func copy(_ text: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(host.ipAddress, forType: .string)
+        pasteboard.setString(text, forType: .string)
     }
 
     // MARK: - Private helpers

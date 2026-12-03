@@ -92,7 +92,7 @@ enum DeviceTypeClassifier {
             return productName(forModel: model)
         }
         if let announced = announcedTypes.first(where: { host.bonjourServiceTypes.contains($0.serviceType) }) {
-            return announced.deviceType
+            return refined(announced.deviceType, for: host)
         }
         if let byPort = portTypes.first(where: { host.openPorts.contains($0.port) }) {
             return byPort.deviceType
@@ -108,6 +108,17 @@ enum DeviceTypeClassifier {
             return "Windows"
         }
         return operatingSystemFamily(forTTL: host.ttl)
+    }
+
+    /// Narrows a generic type with what the MAC vendor adds: a computer
+    /// sharing over SMB or announcing a workstation is simply a Mac when
+    /// Apple made its network interface.
+    private static func refined(_ deviceType: String, for host: ScanHost) -> String {
+        guard deviceType == "Computer",
+              host.vendor?.lowercased().contains("apple") == true else {
+            return deviceType
+        }
+        return "Mac"
     }
 
     /// Turns a published model into something worth reading.

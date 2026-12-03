@@ -25,7 +25,7 @@ final class ScanWindowController: NSWindowController {
         self.interface = interface
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 480),
+            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 520),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -33,10 +33,10 @@ final class ScanWindowController: NSWindowController {
         window.title = "Scan Network — \(interface.serviceName) (\(interface.hardwareID))"
         window.center()
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 720, height: 300)
+        window.minSize = NSSize(width: 780, height: 300)
         // Versioned: a frame saved by an earlier, narrower layout would
         // otherwise override the size the columns now need.
-        window.setFrameAutosaveName("IPChangeScanWindow.v3")
+        window.setFrameAutosaveName("IPChangeScanWindow.v4")
 
         super.init(window: window)
 
@@ -85,11 +85,11 @@ final class ScanWindowController: NSWindowController {
         // narrowing the window squeezes the roomier text columns instead.
         let columns: [(identifier: String, title: String, width: CGFloat, minWidth: CGFloat)] = [
             ("ip", "IP Address", 120, 110),
-            ("hostname", "Hostname", 180, 110),
+            ("hostname", "Hostname", 240, 120),
             ("mac", "MAC Address", 150, 130),
             ("vendor", "Vendor", 200, 110),
             ("type", "Type", 150, 110),
-            ("ports", "Open Ports", 200, 190)
+            ("ports", "Open Ports", 250, 190)
         ]
         for column in columns {
             let tableColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.identifier))
@@ -231,9 +231,9 @@ final class ScanWindowController: NSWindowController {
 
     // MARK: - Per-host actions
 
-    /// Builds the action menu for one host: always copy and ping, then only
-    /// the protocols whose port was confirmed open — no point offering SSH
-    /// to something that isn't listening on 22.
+    /// Builds the action menu for one host: ping first, then what there is
+    /// to copy, then only the protocols whose port was confirmed open — no
+    /// point offering SSH to something that isn't listening on 22.
     private func actionMenu(for host: ScanHost) -> NSMenu {
         let menu = NSMenu()
         populateActions(into: menu, for: host)
@@ -243,15 +243,29 @@ final class ScanWindowController: NSWindowController {
     private func populateActions(into menu: NSMenu, for host: ScanHost) {
         menu.autoenablesItems = false
 
-        let copyItem = NSMenuItem(title: "Copy IP Address", action: #selector(copyIPTapped(_:)), keyEquivalent: "")
-        copyItem.target = self
-        copyItem.representedObject = host
-        menu.addItem(copyItem)
-
         let pingItem = NSMenuItem(title: "Ping", action: #selector(pingTapped(_:)), keyEquivalent: "")
         pingItem.target = self
         pingItem.representedObject = host
         menu.addItem(pingItem)
+
+        menu.addItem(.separator())
+
+        let copyIPItem = NSMenuItem(title: "Copy IP Address", action: #selector(copyIPTapped(_:)), keyEquivalent: "")
+        copyIPItem.target = self
+        copyIPItem.representedObject = host
+        menu.addItem(copyIPItem)
+
+        let copyMACItem = NSMenuItem(
+            title: "Copy MAC Address",
+            action: #selector(copyMACTapped(_:)),
+            keyEquivalent: ""
+        )
+        copyMACItem.target = self
+        copyMACItem.representedObject = host
+        // Left visible but inert when the ARP table never resolved one, so
+        // the menu keeps the same shape from one host to the next.
+        copyMACItem.isEnabled = host.macAddress != nil
+        menu.addItem(copyMACItem)
 
         menu.addItem(.separator())
 
@@ -294,6 +308,11 @@ final class ScanWindowController: NSWindowController {
     @objc private func copyIPTapped(_ sender: NSMenuItem) {
         guard let host = sender.representedObject as? ScanHost else { return }
         HostConnector.copyIP(host)
+    }
+
+    @objc private func copyMACTapped(_ sender: NSMenuItem) {
+        guard let host = sender.representedObject as? ScanHost else { return }
+        HostConnector.copyMACAddress(host)
     }
 
     @objc private func pingTapped(_ sender: NSMenuItem) {
