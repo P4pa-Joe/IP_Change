@@ -14,6 +14,9 @@ final class BonjourDirectory: NSObject {
     /// in the registry.
     static let serviceTypes = [
         "_device-info._tcp.",
+        "_apple-mobdev2._tcp.",
+        "_adb-tls-connect._tcp.",
+        "_androidtvremote2._tcp.",
         "_workstation._tcp.",
         "_smb._tcp.",
         "_afpovertcp._tcp.",
@@ -31,9 +34,15 @@ final class BonjourDirectory: NSObject {
 
     private static let resolveTimeout: TimeInterval = 5
 
-    /// Called on the main thread with an IPv4 address and the name the
-    /// device advertises for it.
-    var onNameFound: ((_ ipAddress: String, _ name: String) -> Void)?
+    /// Called on the main thread with an IPv4 address, the name the device
+    /// advertises for it, the service type it was heard on, and the
+    /// hardware model from its TXT record when it published one.
+    var onServiceFound: ((
+        _ ipAddress: String,
+        _ name: String,
+        _ serviceType: String,
+        _ model: String?
+    ) -> Void)?
 
     private var browsers: [NetServiceBrowser] = []
     /// Services are kept alive while they resolve; a dropped NetService
@@ -57,6 +66,30 @@ final class BonjourDirectory: NSObject {
         browsers = []
         resolving.forEach { $0.stop() }
         resolving = []
+    }
+
+    /// Reads the hardware model a service publishes in its TXT record.
+    /// Apple devices put it under "model" (`MacBookPro18,3`, `AppleTV6,2`),
+    /// printers under "ty" (`HP LaserJet M402n`), which is the closest
+    /// equivalent they publish.
+    static func model(inTXTRecord data: Data) -> String? {
+        // Bridged as an NSDictionary on purpose: a TXT record may carry a
+        // key with no value at all, which the Swift [String: Data] view
+        // represents as NSNull and traps on when read.
+        let entries = NetService.dictionary(fromTXTRecord: data) as NSDictionary
+        for key in ["model", "ty", "usb_MDL"] {
+            guard let value = entries[key] as? Data,
+                  let raw = String(data: value, encoding: .utf8) else {
+                continue
+            }
+            // Apple appends enclosure details to the model itself, as in
+            // "MacPro7,1@ECOLOR=226,226,224"; only the model is wanted.
+            let text = raw.split(separator: "@").first.map(String.init)?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            guard !text.isEmpty else { continue }
+            return text
+        }
+        return nil
     }
 
     /// Pulls the IPv4 addresses out of a resolved service's socket
@@ -100,8 +133,9 @@ extension BonjourDirectory: NetServiceDelegate {
         let name = service.name.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, let addresses = service.addresses else { return }
 
+        let model = service.txtRecordData().flatMap { Self.model(inTXTRecord: $0) }
         for ipAddress in Self.ipv4Addresses(in: addresses) {
-            onNameFound?(ipAddress, name)
+            onServiceFound?(ipAddress, name, service.type, model)
         }
     }
 

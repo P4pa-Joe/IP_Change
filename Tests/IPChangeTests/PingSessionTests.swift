@@ -84,3 +84,19 @@ final class LatencyGraphScaleTests: XCTestCase {
         XCTAssertEqual(LatencyGraphView.axisMaximum(for: 120), 200)
     }
 }
+
+final class PingTTLTests: XCTestCase {
+
+    func testReadsTTLFromAReply() {
+        let output = "64 bytes from 192.168.10.1: icmp_seq=0 ttl=255 time=1.3 ms"
+        XCTAssertEqual(NetworkScanner.timeToLive(inPingOutput: output), 255)
+    }
+
+    func testNoTTLWhenNothingReplied() {
+        let output = """
+            PING 192.168.10.247 (192.168.10.247): 56 data bytes
+            Request timeout for icmp_seq 0
+            """
+        XCTAssertNil(NetworkScanner.timeToLive(inPingOutput: output))
+    }
+}

@@ -21,19 +21,28 @@ final class ScanSession {
     /// interface, but only ever matched to a host this interface's own
     /// sweep found, so another network's devices can't appear here.
     private var bonjourNames: [String: String] = [:]
+    /// Service types heard per address, which say what kind of device is
+    /// advertising even when its name adds nothing.
+    private var bonjourServiceTypes: [String: Set<String>] = [:]
+    /// Hardware models read from Bonjour TXT records, by IPv4 address.
+    private var bonjourModels: [String: String] = [:]
     private var wasCancelled = false
 
     init(interface: NetworkInterfaceInfo) {
         self.interface = interface
 
-        bonjourDirectory.onNameFound = { [weak self] ipAddress, name in
+        bonjourDirectory.onServiceFound = { [weak self] ipAddress, name, serviceType, model in
             guard let self else { return }
             self.bonjourNames[ipAddress] = name
-            guard let index = self.hosts.firstIndex(where: { $0.ipAddress == ipAddress }),
-                  self.hosts[index].hostname == nil else {
-                return
+            self.bonjourServiceTypes[ipAddress, default: []].insert(serviceType)
+            if let model { self.bonjourModels[ipAddress] = model }
+
+            guard let index = self.hosts.firstIndex(where: { $0.ipAddress == ipAddress }) else { return }
+            self.hosts[index].bonjourServiceTypes.insert(serviceType)
+            self.hosts[index].model = self.hosts[index].model ?? model
+            if self.hosts[index].hostname == nil {
+                self.hosts[index].hostname = name
             }
-            self.hosts[index].hostname = name
             self.onUpdate?()
         }
     }
@@ -84,15 +93,18 @@ final class ScanSession {
                 guard let self else { return }
                 var host = host
                 host.hostname = self.bonjourNames[host.ipAddress]
+                host.bonjourServiceTypes = self.bonjourServiceTypes[host.ipAddress] ?? []
+                host.model = self.bonjourModels[host.ipAddress]
                 self.hosts.append(host)
                 self.sortHosts()
                 self.onUpdate?()
             },
-            onHostnameResolved: { [weak self] ipAddress, hostname in
+            onHostnameResolved: { [weak self] ipAddress, hostname, source in
                 guard let self, let index = self.hosts.firstIndex(where: { $0.ipAddress == ipAddress }) else { return }
                 // A name from the resolver is more authoritative than a
                 // Bonjour service label, so it replaces one.
                 self.hosts[index].hostname = hostname
+                self.hosts[index].respondsToNetBIOS = source == .netBIOS
                 self.onUpdate?()
             },
             onPortsResolved: { [weak self] ipAddress, openPorts in

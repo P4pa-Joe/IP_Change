@@ -93,8 +93,27 @@ enum HostConnector {
         return username
     }
 
+    /// Runs a command in Terminal, in exactly one window.
+    ///
+    /// Launching Terminal opens an empty window of its own, and `do script`
+    /// opens another one — which is why a cold start used to leave two
+    /// windows behind. When the app wasn't already running, the command is
+    /// sent to the window the launch just created instead.
     private static func runInTerminal(command: String, protocolName: String) {
-        let script = "tell application \"Terminal\"\nactivate\ndo script \"\(command)\"\nend tell"
+        let script = """
+            set wasRunning to (application "Terminal" is running)
+            tell application "Terminal"
+                activate
+                if wasRunning then
+                    do script "\(command)"
+                else
+                    repeat until (exists window 1)
+                        delay 0.1
+                    end repeat
+                    do script "\(command)" in window 1
+                end if
+            end tell
+            """
 
         var errorDict: NSDictionary?
         NSAppleScript(source: script)?.executeAndReturnError(&errorDict)

@@ -6,25 +6,47 @@ struct ScanHost: Equatable {
     var ipAddress: String
     var macAddress: String?
     var hostname: String?
-    /// Ports from `NetworkScanner.wellKnownPorts` found open on this host,
-    /// e.g. so the "connect" menu can only offer protocols that will work.
+    /// Ports from `ScanHost.probedPorts` found open on this host: the ones
+    /// the "connect" menu needs, plus the ones that give away what kind of
+    /// device this is.
     var openPorts: Set<Int> = []
+    /// Bonjour service types this address was heard advertising.
+    var bonjourServiceTypes: Set<String> = []
+    /// The hardware model a device publishes in its Bonjour TXT record,
+    /// e.g. "MacBookPro18,3" or "AppleTV6,2".
+    var model: String?
+    /// The TTL of the host's ping reply, which starts at a value that
+    /// varies by operating system. Nil when the host never answered a ping.
+    var ttl: Int?
+    /// Whether the host answered a NetBIOS node-status query.
+    var respondsToNetBIOS = false
 }
 
 extension ScanHost {
 
-    /// Ports the scan probes, in the order they should be listed, mapped to
-    /// the protocol name shown to the user.
-    static let protocolNames: [(port: Int, name: String)] = [
+    /// Ports a quick-connect action exists for, in the order they should be
+    /// listed in the menu.
+    static let connectProtocols: [(port: Int, name: String)] = [
         (80, "HTTP"),
         (443, "HTTPS"),
         (22, "SSH"),
         (23, "Telnet")
     ]
 
+    /// Every port the scan probes: the connectable ones, then the ones that
+    /// only serve to recognise a kind of device (`DeviceTypeClassifier`).
+    static let probedPorts: [(port: Int, name: String)] = connectProtocols + [
+        (445, "SMB"),
+        (548, "AFP"),
+        (631, "IPP"),
+        (9100, "RAW"),
+        (5555, "ADB"),
+        (62078, "iOS")
+    ]
+
     /// Names of the protocols whose port answered, in display order.
     var openProtocolNames: [String] {
-        Self.protocolNames.filter { openPorts.contains($0.port) }.map(\.name)
+        Self.probedPorts.filter { openPorts.contains($0.port) }.map(\.name)
     }
 
     /// The MAC address's registered vendor. Derived on demand rather than
@@ -32,6 +54,14 @@ extension ScanHost {
     var vendor: String? {
         macAddress.flatMap(MACVendorDatabase.vendor(forMACAddress:))
     }
+}
+
+/// Where a scanned host's name came from.
+enum HostnameSource {
+    /// The system resolver: unicast DNS, or mDNS for `.local` names.
+    case resolver
+    /// A NetBIOS node-status query answered by the host itself.
+    case netBIOS
 }
 
 /// Performs a ping sweep across an interface's subnet, reads MAC addresses
@@ -42,10 +72,9 @@ final class NetworkScanner {
 
     private static let maxHostsPerScan = 1024
     private static let maxConcurrentPings = 24
-    /// The ports the "connect" quick actions know how to use — kept here
-    /// alongside the sweep so a host's `openPorts` reflects exactly what a
-    /// probe was attempted for.
-    static let wellKnownPorts: [UInt16] = [80, 443, 22, 23]
+    /// How long to wait for an ARP exchange after poking a silent host.
+    private static let arpSettleSeconds: TimeInterval = 0.4
+    static let wellKnownPorts: [UInt16] = ScanHost.probedPorts.map { UInt16($0.port) }
 
     /// Read from the sweep, hostname, and port queues while the main thread
     /// writes it, so it needs its own lock rather than bare access.
@@ -76,9 +105,9 @@ final class NetworkScanner {
     ///   - onHostFound: called on the main thread as soon as a host answers
     ///     a ping (MAC address included if the ARP table already has it;
     ///     hostname is filled in later via `onHostnameResolved`).
-    ///   - onHostnameResolved: called on the main thread once a reverse
-    ///     lookup (unicast DNS or mDNS/Bonjour for `.local` names) succeeds
-    ///     for a previously-found host.
+    ///   - onHostnameResolved: called on the main thread once a name is
+    ///     found for a previously-found host, with the source that produced
+    ///     it (the system resolver, or a NetBIOS node-status query).
     ///   - onPortsResolved: called on the main thread once at least one of
     ///     `wellKnownPorts` is confirmed open on a previously-found host.
     ///   - completion: called on the main thread once every host has been
@@ -89,7 +118,7 @@ final class NetworkScanner {
         bsdName: String,
         onProgress: @escaping (_ tested: Int, _ total: Int, _ found: Int) -> Void,
         onHostFound: @escaping (ScanHost) -> Void,
-        onHostnameResolved: @escaping (_ ipAddress: String, _ hostname: String) -> Void,
+        onHostnameResolved: @escaping (_ ipAddress: String, _ hostname: String, _ source: HostnameSource) -> Void,
         onPortsResolved: @escaping (_ ipAddress: String, _ openPorts: Set<Int>) -> Void,
         completion: @escaping () -> Void
     ) {
@@ -124,7 +153,15 @@ final class NetworkScanner {
                 }
                 guard let self, !self.isCancelled else { return }
 
-                let reachable = Self.ping(host, on: bsdName)
+                // A host that drops ICMP is still on the network, and
+                // answering ARP is not optional for it.
+                let (replied, ttl) = Self.ping(host, on: bsdName)
+                var macAddress = Self.arpLookup(host, on: bsdName)
+                if !replied && macAddress == nil {
+                    Self.provokeARPResolution(host, on: bsdName)
+                    macAddress = Self.arpLookup(host, on: bsdName)
+                }
+                let reachable = replied || macAddress != nil
 
                 counterLock.lock()
                 tested += 1
@@ -137,8 +174,8 @@ final class NetworkScanner {
 
                 guard reachable, !self.isCancelled else { return }
 
-                let mac = Self.arpLookup(host, on: bsdName)
-                let scanHost = ScanHost(ipAddress: host, macAddress: mac, hostname: nil)
+                var scanHost = ScanHost(ipAddress: host, macAddress: macAddress, hostname: nil)
+                scanHost.ttl = ttl
                 DispatchQueue.main.async { onHostFound(scanHost) }
 
                 self.hostnameQueue.async {
@@ -146,10 +183,14 @@ final class NetworkScanner {
                     // The system resolver first (unicast DNS and mDNS), then
                     // NetBIOS for the Windows machines, NAS boxes and
                     // printers that publish a name through neither.
-                    let hostname = Self.resolveHostname(host)
-                        ?? NetBIOSNameQuery.name(of: host, on: bsdName)
+                    var source = HostnameSource.resolver
+                    var hostname = Self.resolveHostname(host)
+                    if hostname == nil {
+                        hostname = NetBIOSNameQuery.name(of: host, on: bsdName)
+                        source = .netBIOS
+                    }
                     guard !self.isCancelled, let hostname else { return }
-                    DispatchQueue.main.async { onHostnameResolved(host, hostname) }
+                    DispatchQueue.main.async { onHostnameResolved(host, hostname, source) }
                 }
 
                 self.portsQueue.async {
@@ -176,19 +217,69 @@ final class NetworkScanner {
     /// sit on the same subnet, and an unbound ping would go out whichever
     /// one the routing table prefers — reporting that interface's
     /// neighbours as if they were on this one.
-    private static func ping(_ host: String, on bsdName: String) -> Bool {
+    private static func ping(_ host: String, on bsdName: String) -> (replied: Bool, ttl: Int?) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/sbin/ping")
-        process.arguments = ["-n", "-b", bsdName, "-c", "1", "-t", "1", host]
-        process.standardOutput = FileHandle.nullDevice
+        process.arguments = ["-n", "-o", "-b", bsdName, "-c", "1", "-t", "1", host]
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
+
         do {
             try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus == 0
         } catch {
-            return false
+            return (false, nil)
         }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return (false, nil) }
+
+        let output = String(data: data, encoding: .utf8) ?? ""
+        return (true, timeToLive(inPingOutput: output))
+    }
+
+    /// Reads the TTL out of a ping reply line. It's free information the
+    /// sweep already receives, and it narrows down the operating system:
+    /// replies start at 64 on Unix-like systems, 128 on Windows, 255 on
+    /// most network equipment.
+    static func timeToLive(inPingOutput output: String) -> Int? {
+        guard let match = output.firstMatch(of: #/ttl=(\d{1,3})/#) else { return nil }
+        return Int(match.1)
+    }
+
+    /// Makes a host that ignores ping resolve on the network anyway: a
+    /// datagram sent to it forces the kernel to ARP for its address, and a
+    /// device cannot answer ARP without revealing itself. This is what
+    /// finds the Windows machines whose firewall drops ICMP by default.
+    private static func provokeARPResolution(_ host: String, on bsdName: String) {
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = UInt16(9).bigEndian          // discard, reliably closed
+        guard inet_pton(AF_INET, host, &address.sin_addr) == 1 else { return }
+
+        let sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard sock >= 0 else { return }
+        defer { Darwin.close(sock) }
+
+        var interfaceIndex = if_nametoindex(bsdName)
+        guard interfaceIndex != 0,
+              setsockopt(
+                  sock, IPPROTO_IP, IP_BOUND_IF,
+                  &interfaceIndex, socklen_t(MemoryLayout<UInt32>.size)
+              ) == 0 else {
+            return
+        }
+
+        var payload: UInt8 = 0
+        _ = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                sendto(sock, &payload, 1, 0, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        // Give the ARP exchange time to complete before the table is read.
+        Thread.sleep(forTimeInterval: arpSettleSeconds)
     }
 
     /// The ARP table lists an address once per interface that resolved it,

@@ -25,7 +25,7 @@ final class ScanWindowController: NSWindowController {
         self.interface = interface
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 940, height: 480),
+            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 480),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -36,7 +36,7 @@ final class ScanWindowController: NSWindowController {
         window.minSize = NSSize(width: 720, height: 300)
         // Versioned: a frame saved by an earlier, narrower layout would
         // otherwise override the size the columns now need.
-        window.setFrameAutosaveName("IPChangeScanWindow.v2")
+        window.setFrameAutosaveName("IPChangeScanWindow.v3")
 
         super.init(window: window)
 
@@ -87,7 +87,8 @@ final class ScanWindowController: NSWindowController {
             ("ip", "IP Address", 120, 110),
             ("hostname", "Hostname", 180, 110),
             ("mac", "MAC Address", 150, 130),
-            ("vendor", "Vendor", 240, 120),
+            ("vendor", "Vendor", 200, 110),
+            ("type", "Type", 150, 110),
             ("ports", "Open Ports", 200, 190)
         ]
         for column in columns {
@@ -261,7 +262,7 @@ final class ScanWindowController: NSWindowController {
             23: #selector(connectTelnet(_:))
         ]
         var addedProtocol = false
-        for entry in ScanHost.protocolNames where host.openPorts.contains(entry.port) {
+        for entry in ScanHost.connectProtocols where host.openPorts.contains(entry.port) {
             guard let action = actions[entry.port] else { continue }
             let item = NSMenuItem(title: "Connect via \(entry.name)", action: action, keyEquivalent: "")
             item.target = self
@@ -338,6 +339,7 @@ extension ScanWindowController: NSTableViewDataSource, NSTableViewDelegate {
         case "hostname": text = host.hostname ?? "—"
         case "mac": text = host.macAddress ?? "—"
         case "vendor": text = host.vendor ?? "—"
+        case "type": text = DeviceTypeClassifier.deviceType(for: host) ?? "—"
         case "ports": text = openPortsDescription(for: host)
         default: text = ""
         }

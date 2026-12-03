@@ -108,3 +108,45 @@ final class BonjourAddressTests: XCTestCase {
         XCTAssertEqual(BonjourDirectory.ipv4Addresses(in: [ipv6Data()]), [])
     }
 }
+
+final class BonjourTXTRecordTests: XCTestCase {
+
+    private func txtRecord(_ entries: [String: String]) -> Data {
+        NetService.data(fromTXTRecord: entries.mapValues { Data($0.utf8) })
+    }
+
+    func testReadsTheAppleModel() {
+        XCTAssertEqual(
+            BonjourDirectory.model(inTXTRecord: txtRecord(["model": "AppleTV6,2"])),
+            "AppleTV6,2"
+        )
+    }
+
+    /// Apple appends enclosure details to the model with an "@".
+    func testStripsEnclosureDetailsFromTheModel() {
+        XCTAssertEqual(
+            BonjourDirectory.model(inTXTRecord: txtRecord(["model": "MacPro7,1@ECOLOR=226,226,224"])),
+            "MacPro7,1"
+        )
+    }
+
+    /// Printers publish their model under "ty" instead.
+    func testFallsBackToThePrinterModelKey() {
+        XCTAssertEqual(
+            BonjourDirectory.model(inTXTRecord: txtRecord(["ty": "HP LaserJet M402n"])),
+            "HP LaserJet M402n"
+        )
+    }
+
+    func testNilWhenNoModelIsPublished() {
+        XCTAssertNil(BonjourDirectory.model(inTXTRecord: txtRecord(["rp": "printers/x"])))
+        XCTAssertNil(BonjourDirectory.model(inTXTRecord: txtRecord(["model": ""])))
+    }
+
+    /// A TXT record may carry a bare key with no value — reading it as Data
+    /// without care traps, which would take the whole app down mid-scan.
+    func testSurvivesAValuelessKey() {
+        let record = NetService.data(fromTXTRecord: ["model": Data(), "flag": Data()])
+        XCTAssertNil(BonjourDirectory.model(inTXTRecord: record))
+    }
+}

@@ -4,7 +4,7 @@ import Foundation
 /// endings, fields quoted whenever they contain a comma, quote, or newline.
 enum ScanCSVExporter {
 
-    static let header = ["IP Address", "Hostname", "MAC Address", "Vendor", "Open Ports"]
+    static let header = ["IP Address", "Hostname", "MAC Address", "Vendor", "Type", "TTL", "Open Ports"]
 
     static func csv(for hosts: [ScanHost]) -> String {
         let rows = hosts.map { host in
@@ -13,6 +13,8 @@ enum ScanCSVExporter {
                 host.hostname ?? "",
                 host.macAddress ?? "",
                 host.vendor ?? "",
+                DeviceTypeClassifier.deviceType(for: host) ?? "",
+                host.ttl.map(String.init) ?? "",
                 host.openProtocolNames.joined(separator: ", ")
             ]
         }
