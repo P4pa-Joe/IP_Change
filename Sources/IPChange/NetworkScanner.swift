@@ -142,7 +142,13 @@ final class NetworkScanner {
                 DispatchQueue.main.async { onHostFound(scanHost) }
 
                 self.hostnameQueue.async {
-                    guard !self.isCancelled, let hostname = Self.resolveHostname(host) else { return }
+                    guard !self.isCancelled else { return }
+                    // The system resolver first (unicast DNS and mDNS), then
+                    // NetBIOS for the Windows machines, NAS boxes and
+                    // printers that publish a name through neither.
+                    let hostname = Self.resolveHostname(host)
+                        ?? NetBIOSNameQuery.name(of: host, on: bsdName)
+                    guard !self.isCancelled, let hostname else { return }
                     DispatchQueue.main.async { onHostnameResolved(host, hostname) }
                 }
 

@@ -14,10 +14,28 @@ final class ScanSession {
 
     private var interface: NetworkInterfaceInfo
     private let scanner = NetworkScanner()
+    private let bonjourDirectory = BonjourDirectory()
+    /// Names heard over Bonjour, by IPv4 address. Kept even for addresses
+    /// no host row exists for yet, since an announcement can arrive before
+    /// the sweep reaches that address. Announcements are heard on every
+    /// interface, but only ever matched to a host this interface's own
+    /// sweep found, so another network's devices can't appear here.
+    private var bonjourNames: [String: String] = [:]
     private var wasCancelled = false
 
     init(interface: NetworkInterfaceInfo) {
         self.interface = interface
+
+        bonjourDirectory.onNameFound = { [weak self] ipAddress, name in
+            guard let self else { return }
+            self.bonjourNames[ipAddress] = name
+            guard let index = self.hosts.firstIndex(where: { $0.ipAddress == ipAddress }),
+                  self.hosts[index].hostname == nil else {
+                return
+            }
+            self.hosts[index].hostname = name
+            self.onUpdate?()
+        }
     }
 
     /// Points the session at the interface's latest state, so a rescan uses
@@ -28,6 +46,7 @@ final class ScanSession {
     }
 
     func cancel() {
+        bonjourDirectory.stop()
         guard isScanning else { return }
         wasCancelled = true
         scanner.cancel()
@@ -46,6 +65,9 @@ final class ScanSession {
         hosts = []
         isScanning = true
         wasCancelled = false
+        // Passive listening, so it keeps running after the sweep ends: a
+        // device announcing itself late still gets named.
+        bonjourDirectory.start()
         statusText = "Starting scan…"
         onUpdate?()
 
@@ -60,12 +82,16 @@ final class ScanSession {
             },
             onHostFound: { [weak self] host in
                 guard let self else { return }
+                var host = host
+                host.hostname = self.bonjourNames[host.ipAddress]
                 self.hosts.append(host)
                 self.sortHosts()
                 self.onUpdate?()
             },
             onHostnameResolved: { [weak self] ipAddress, hostname in
                 guard let self, let index = self.hosts.firstIndex(where: { $0.ipAddress == ipAddress }) else { return }
+                // A name from the resolver is more authoritative than a
+                // Bonjour service label, so it replaces one.
                 self.hosts[index].hostname = hostname
                 self.onUpdate?()
             },
