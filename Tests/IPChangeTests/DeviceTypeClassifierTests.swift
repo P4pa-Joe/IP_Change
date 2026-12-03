@@ -20,19 +20,54 @@ final class DeviceTypeClassifierTests: XCTestCase {
         return host
     }
 
-    /// A model the device published for itself beats every category.
-    func testPublishedModelWins() {
+    /// A model the device published for itself beats every category, but
+    /// the board revision numbers are not worth reading.
+    func testPublishedModelWinsAndIsSpelledOut() {
         let result = DeviceTypeClassifier.deviceType(
             for: host(ports: [62078], bonjour: ["_device-info._tcp."], model: "MacBookPro18,3")
         )
-        XCTAssertEqual(result, "MacBookPro18,3")
+        XCTAssertEqual(result, "MacBook Pro")
+    }
+
+    func testAppleIdentifiersBecomeProductNames() {
+        let expected = [
+            "MacBookPro18,3": "MacBook Pro",
+            "MacBookAir10,1": "MacBook Air",
+            "Macmini9,1": "Mac mini",
+            "MacPro7,1": "Mac Pro",
+            "iMac21,1": "iMac",
+            "iMacPro1,1": "iMac Pro",
+            "Mac14,6": "Mac",
+            "AppleTV6,2": "Apple TV",
+            "AudioAccessory5,1": "HomePod",
+            "iPhone14,2": "iPhone",
+            "iPad13,1": "iPad",
+            "Watch6,1": "Apple Watch"
+        ]
+        for (model, product) in expected {
+            XCTAssertEqual(DeviceTypeClassifier.productName(forModel: model), product, model)
+        }
+    }
+
+    /// A printer publishes a name people already read; leave it alone.
+    func testNonIdentifierModelsAreKept() {
+        XCTAssertEqual(
+            DeviceTypeClassifier.productName(forModel: "HP LaserJet M402n"),
+            "HP LaserJet M402n"
+        )
+        XCTAssertEqual(DeviceTypeClassifier.productName(forModel: "Canon MF460 Series"), "Canon MF460 Series")
+    }
+
+    /// An identifier from a vendor with no entry still loses its revision.
+    func testUnknownIdentifierKeepsOnlyItsPrefix() {
+        XCTAssertEqual(DeviceTypeClassifier.productName(forModel: "Thing3,14"), "Thing")
     }
 
     func testTTLIsTheLastResort() {
-        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(ttl: 128)), "Windows ?")
-        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(ttl: 64)), "Unix / macOS / mobile ?")
+        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(ttl: 128)), "Windows")
+        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(ttl: 64)), "Unix / macOS / mobile")
         // A port is better evidence than a TTL.
-        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(ports: [62078], ttl: 64)), "iPhone / iPad ?")
+        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(ports: [62078], ttl: 64)), "iPhone / iPad")
     }
 
     func testTTLToleratesRouterHops() {
@@ -48,13 +83,14 @@ final class DeviceTypeClassifierTests: XCTestCase {
     /// iOS's lockdown service on 62078 is the one reliable sign of an
     /// iPhone or iPad, which otherwise publishes nothing at all.
     func testPortIdentifiesAnIOSDevice() {
-        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(ports: [62078])), "iPhone / iPad ?")
+        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(ports: [62078])), "iPhone / iPad")
     }
 
-    func testAnnouncedTypeIsNotMarkedAsAGuess() {
-        let result = DeviceTypeClassifier.deviceType(for: host(bonjour: ["_googlecast._tcp."]))
-        XCTAssertEqual(result, "Chromecast / Android TV")
-        XCTAssertFalse(result?.hasSuffix("?") ?? true)
+    func testAnnouncedTypeIsReportedAsIs() {
+        XCTAssertEqual(
+            DeviceTypeClassifier.deviceType(for: host(bonjour: ["_googlecast._tcp."])),
+            "Chromecast / Android TV"
+        )
     }
 
     func testAnnouncementWinsOverAnOpenPort() {
@@ -66,22 +102,22 @@ final class DeviceTypeClassifierTests: XCTestCase {
 
     func testPortWinsOverVendor() {
         let result = DeviceTypeClassifier.deviceType(for: host(ports: [9100], mac: "b8:27:eb:1:2:3"))
-        XCTAssertEqual(result, "Printer ?")
+        XCTAssertEqual(result, "Printer")
     }
 
     func testVendorAloneIsEnoughForSomeDevices() {
         XCTAssertEqual(
             DeviceTypeClassifier.deviceType(for: host(mac: "b8:27:eb:1:2:3")),
-            "Raspberry Pi ?"
+            "Raspberry Pi"
         )
     }
 
     func testNetBIOSAloneSuggestsWindows() {
-        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(netBIOS: true)), "Windows ?")
+        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(netBIOS: true)), "Windows")
     }
 
     func testAndroidIsOnlyRecognizedWhenItAnnouncesOrListens() {
-        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(ports: [5555])), "Android ?")
+        XCTAssertEqual(DeviceTypeClassifier.deviceType(for: host(ports: [5555])), "Android")
         XCTAssertEqual(
             DeviceTypeClassifier.deviceType(for: host(bonjour: ["_adb-tls-connect._tcp."])),
             "Android"

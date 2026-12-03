@@ -4,12 +4,10 @@ import Foundation
 /// already collected: the Bonjour services it advertises, the ports that
 /// answered, whether it replied to NetBIOS, and its MAC address vendor.
 ///
-/// A type the device announced itself is reported as-is. A type merely
-/// deduced from an open port or a vendor name is suffixed with "?", since
-/// a listening port is evidence, not proof.
+/// Sources are consulted from the most certain (a model the device
+/// published for itself) to the least (the TTL of its ping reply), and the
+/// first that answers wins.
 enum DeviceTypeClassifier {
-
-    static let inferenceMarker = " ?"
 
     /// Bonjour service types that name a kind of device outright, most
     /// specific first.
@@ -27,7 +25,7 @@ enum DeviceTypeClassifier {
         ("_homekit._tcp.", "HomeKit accessory"),
         ("_afpovertcp._tcp.", "Mac"),
         ("_workstation._tcp.", "Computer"),
-        ("_smb._tcp.", "Computer / NAS")
+        ("_smb._tcp.", "Computer")
     ]
 
     /// Ports that give a device away, most specific first. 62078 is iOS's
@@ -66,31 +64,68 @@ enum DeviceTypeClassifier {
         (255, "Network device")
     ]
 
+    /// Apple model identifier prefixes and the product they name. The
+    /// number pair that follows identifies a board revision, which says
+    /// nothing useful to someone reading a list of devices.
+    private static let appleProducts: [(prefix: String, product: String)] = [
+        ("MacBookPro", "MacBook Pro"),
+        ("MacBookAir", "MacBook Air"),
+        ("MacBook", "MacBook"),
+        ("Macmini", "Mac mini"),
+        ("MacPro", "Mac Pro"),
+        ("iMacPro", "iMac Pro"),
+        ("iMac", "iMac"),
+        ("RackMac", "Mac"),
+        ("Xserve", "Mac"),
+        ("Mac", "Mac"),
+        ("AppleTV", "Apple TV"),
+        ("AudioAccessory", "HomePod"),
+        ("iPhone", "iPhone"),
+        ("iPad", "iPad"),
+        ("iPod", "iPod"),
+        ("Watch", "Apple Watch")
+    ]
+
     static func deviceType(for host: ScanHost) -> String? {
         // A model the device published names it better than any category.
         if let model = host.model, !model.isEmpty {
-            return model
+            return productName(forModel: model)
         }
         if let announced = announcedTypes.first(where: { host.bonjourServiceTypes.contains($0.serviceType) }) {
             return announced.deviceType
         }
         if let byPort = portTypes.first(where: { host.openPorts.contains($0.port) }) {
-            return byPort.deviceType + inferenceMarker
+            return byPort.deviceType
         }
         if let vendor = host.vendor?.lowercased(),
            let byVendor = vendorTypes.first(where: { vendor.contains($0.fragment) }) {
-            return byVendor.deviceType + inferenceMarker
+            return byVendor.deviceType
         }
         // Answering NetBIOS without any of the above is the signature of a
         // Windows machine; a NAS or a Mac sharing over SMB would have been
         // caught by its Bonjour announcement or its AFP port first.
         if host.respondsToNetBIOS {
-            return "Windows" + inferenceMarker
+            return "Windows"
         }
-        if let family = operatingSystemFamily(forTTL: host.ttl) {
-            return family + inferenceMarker
+        return operatingSystemFamily(forTTL: host.ttl)
+    }
+
+    /// Turns a published model into something worth reading.
+    ///
+    /// Apple publishes a board identifier like "Mac14,6" or "AppleTV6,2",
+    /// which only names the product once you look it up, so the revision
+    /// numbers are dropped and the prefix is spelled out. Anything that
+    /// isn't shaped like one of those identifiers is already a product
+    /// name — a printer publishes "HP LaserJet M402n" — and is kept as is.
+    static func productName(forModel model: String) -> String {
+        guard let match = model.firstMatch(of: #/^([A-Za-z]+)\d+,\d+$/#) else {
+            return model
         }
-        return nil
+        let prefix = String(match.1)
+        if let product = appleProducts.first(where: { prefix.hasPrefix($0.prefix) }) {
+            return product.product
+        }
+        return prefix
     }
 
     /// Maps a reply TTL to the operating system family that uses it,

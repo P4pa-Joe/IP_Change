@@ -33,6 +33,9 @@ final class ScanSession {
 
         bonjourDirectory.onServiceFound = { [weak self] ipAddress, name, serviceType, model in
             guard let self else { return }
+            // Several services announce the same device; the first name
+            // heard is kept so the row doesn't flicker between them.
+            let name = self.bonjourNames[ipAddress] ?? name
             self.bonjourNames[ipAddress] = name
             self.bonjourServiceTypes[ipAddress, default: []].insert(serviceType)
             if let model { self.bonjourModels[ipAddress] = model }
@@ -40,9 +43,10 @@ final class ScanSession {
             guard let index = self.hosts.firstIndex(where: { $0.ipAddress == ipAddress }) else { return }
             self.hosts[index].bonjourServiceTypes.insert(serviceType)
             self.hosts[index].model = self.hosts[index].model ?? model
-            if self.hosts[index].hostname == nil {
-                self.hosts[index].hostname = name
-            }
+            // A Bonjour name is the one the device's owner gave it, so it
+            // replaces whatever the resolver returned — typically a name
+            // the router made up from a MAC address.
+            self.hosts[index].hostname = name
             self.onUpdate?()
         }
     }
@@ -101,9 +105,10 @@ final class ScanSession {
             },
             onHostnameResolved: { [weak self] ipAddress, hostname, source in
                 guard let self, let index = self.hosts.firstIndex(where: { $0.ipAddress == ipAddress }) else { return }
-                // A name from the resolver is more authoritative than a
-                // Bonjour service label, so it replaces one.
-                self.hosts[index].hostname = hostname
+                // Only when the device hasn't announced a name itself.
+                if self.bonjourNames[ipAddress] == nil {
+                    self.hosts[index].hostname = hostname
+                }
                 self.hosts[index].respondsToNetBIOS = source == .netBIOS
                 self.onUpdate?()
             },

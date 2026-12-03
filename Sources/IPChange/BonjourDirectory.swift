@@ -68,6 +68,18 @@ final class BonjourDirectory: NSObject {
         resolving = []
     }
 
+    /// Cleans up a service instance name for display. AirPlay and AirPlay
+    /// audio prefix the device's name with its MAC address, as in
+    /// "2A3D3A6E5DDD@MacBook Pro de Olivier" — the part after the "@" is
+    /// the name its owner actually gave it.
+    static func displayName(forServiceName serviceName: String) -> String {
+        let name = serviceName.trimmingCharacters(in: .whitespaces)
+        guard let match = name.firstMatch(of: #/^[0-9A-Fa-f]{12}@(.+)$/#) else {
+            return name
+        }
+        return String(match.1).trimmingCharacters(in: .whitespaces)
+    }
+
     /// Reads the hardware model a service publishes in its TXT record.
     /// Apple devices put it under "model" (`MacBookPro18,3`, `AppleTV6,2`),
     /// printers under "ty" (`HP LaserJet M402n`), which is the closest
@@ -130,7 +142,7 @@ extension BonjourDirectory: NetServiceDelegate {
     func netServiceDidResolveAddress(_ service: NetService) {
         defer { resolving.remove(service) }
 
-        let name = service.name.trimmingCharacters(in: .whitespaces)
+        let name = Self.displayName(forServiceName: service.name)
         guard !name.isEmpty, let addresses = service.addresses else { return }
 
         let model = service.txtRecordData().flatMap { Self.model(inTXTRecord: $0) }

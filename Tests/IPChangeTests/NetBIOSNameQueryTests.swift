@@ -150,3 +150,28 @@ final class BonjourTXTRecordTests: XCTestCase {
         XCTAssertNil(BonjourDirectory.model(inTXTRecord: record))
     }
 }
+
+final class BonjourServiceNameTests: XCTestCase {
+
+    /// AirPlay prefixes the device name with its MAC address.
+    func testStripsTheMACAddressPrefix() {
+        XCTAssertEqual(
+            BonjourDirectory.displayName(forServiceName: "2A3D3A6E5DDD@MacBook Pro de Olivier (2)"),
+            "MacBook Pro de Olivier (2)"
+        )
+    }
+
+    func testKeepsPlainNamesUntouched() {
+        for name in ["dpf-data", "HP LaserJet M402n", "Brother HL-L2370DN series [3c2af46e0190]"] {
+            XCTAssertEqual(BonjourDirectory.displayName(forServiceName: name), name)
+        }
+    }
+
+    /// Only a genuine 12-digit MAC prefix counts; an "@" in a name is fine.
+    func testLeavesOtherAtSignsAlone() {
+        XCTAssertEqual(
+            BonjourDirectory.displayName(forServiceName: "olivier@maison"),
+            "olivier@maison"
+        )
+    }
+}

@@ -12,7 +12,7 @@ final class ScanCSVExporterTests: XCTestCase {
         XCTAssertEqual(
             csv,
             "IP Address,Hostname,MAC Address,Vendor,Type,TTL,Open Ports\r\n"
-                + "192.168.1.10,pi.local,b8:27:eb:1:2:3,Raspberry Pi Foundation,Raspberry Pi ?,,\"HTTP, SSH\"\r\n"
+                + "192.168.1.10,pi.local,b8:27:eb:1:2:3,Raspberry Pi Foundation,Raspberry Pi,,\"HTTP, SSH\"\r\n"
         )
     }
 
